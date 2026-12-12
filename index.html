@@ -139,7 +139,6 @@ footer { color: var(--muted); font-size: 13px; margin-top: 8px; }
     </div>
     <div class="header-actions">
       <button class="btn" id="loginBtn">Log in</button>
-      <button class="btn save" id="saveBtn" hidden>Save</button>
       <button class="btn ghost" id="logoutBtn" hidden>Log out</button>
     </div>
   </header>
@@ -279,6 +278,8 @@ window.NUC_REALTIME_CONFIG = {
   var dirty = false;   // local edits not yet saved to backend
   var saveTimer = null;
   var editingField = false;
+  var manualSaving = false;    // an explicit month Save click is in flight
+  var keepSaveConfirm = false; // keep the green "✓ Saved at …" banner visible in view-only after a successful explicit Save
   var monthCollapseOverride = {}; // monthId -> collapsed boolean, set only when user taps a finished month title; preserves toggle across re-renders/polls
 
   var modulesEl = document.getElementById("modules");
@@ -288,7 +289,6 @@ window.NUC_REALTIME_CONFIG = {
   var modeBadge = document.getElementById("modeBadge");
   var loginBtn = document.getElementById("loginBtn");
   var logoutBtn = document.getElementById("logoutBtn");
-  var saveBtn = document.getElementById("saveBtn");
   var saveConfirm = document.getElementById("saveConfirm");
   var loginDialog = document.getElementById("loginDialog");
 
@@ -364,12 +364,8 @@ window.NUC_REALTIME_CONFIG = {
     return t;
   }
   function setSaveButtonState(saving) {
-    if (saveBtn) {
-      saveBtn.disabled = !!saving;
-      saveBtn.textContent = saving ? "Saving…" : "Save";
-    }
-    // The per-month Save buttons at the bottom of each module mirror
-    // the header Save button's state.
+    // The only Save buttons are the blue ones at the bottom of each
+    // month module, next to "+ Add a training session".
     var monthBtns = modulesEl.querySelectorAll(".save-month");
     for (var i = 0; i < monthBtns.length; i++) {
       monthBtns[i].disabled = !!saving;
@@ -385,9 +381,11 @@ window.NUC_REALTIME_CONFIG = {
     if (placeholderNote) placeholderNote.hidden = !loggedIn;
     if (!loggedIn) syncBadge.hidden = true;
     loginBtn.hidden = loggedIn;
-    if (saveBtn) saveBtn.hidden = !loggedIn;
     logoutBtn.hidden = !loggedIn;
-    if (!loggedIn && saveConfirm) saveConfirm.hidden = true;
+    // The green saved confirmation is the one thing that stays
+    // visible in view-only, and only right after a successful
+    // explicit Save returned the page to view-only.
+    if (!loggedIn && saveConfirm && !keepSaveConfirm) saveConfirm.hidden = true;
   }
 
   function cleanSessions(list) {
@@ -453,13 +451,38 @@ window.NUC_REALTIME_CONFIG = {
       })
       .catch(function () {});
   }
+  function exitToViewOnly() {
+    // Same end state as Log out: view-only, no auth kept. Any
+    // incomplete date pick was never saved, so drop it; the local
+    // sessions are exactly what was just saved, and the 5-second
+    // poll keeps view-only in sync from here.
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    editingField = false;
+    sessions.forEach(function (s) {
+      if (s.date) syncPartialsFromDate(s);
+      else { delete s._y; delete s._m; delete s._d; }
+    });
+    loggedIn = false;
+    authHash = null;
+    render();
+  }
   function save(isManual) {
     if (!loggedIn) return;
-    // Immediate feedback, especially for the explicit Save button:
-    // show "Saving…" on the button and in the status line right away.
+    // Explicit Save (a month's blue Save button): immediate
+    // "Saving…" feedback, and the form locks while the save is in
+    // flight so nothing can be typed after the snapshot is taken.
+    // Only a successful explicit Save exits to view-only; the
+    // background auto-save while typing never does.
     if (isManual) {
+      if (manualSaving) return;
+      manualSaving = true;
+      keepSaveConfirm = false;
       setSaveButtonState(true);
       if (saveConfirm) saveConfirm.hidden = true;
+      var fields = modulesEl.querySelectorAll(".field, .add-row");
+      for (var i = 0; i < fields.length; i++) fields[i].disabled = true;
+      logoutBtn.disabled = true;
     }
     if (!BACKEND) {
       try { localStorage.setItem("nuc-plan-demo", JSON.stringify({ sessions: cleanSessions(sessions), updatedAt: new Date().toISOString() })); } catch (e) {}
@@ -468,6 +491,12 @@ window.NUC_REALTIME_CONFIG = {
       if (saveConfirm) saveConfirm.textContent = "✓ Saved at " + demoTime + " in this browser only — Demo mode, not shared.";
       setSync("<b>✓ Saved at " + esc(demoTime) + " in this browser only.</b> Demo mode — set BACKEND_URL to share it with the team.", false);
       setSaveButtonState(false);
+      if (isManual) {
+        manualSaving = false;
+        logoutBtn.disabled = false;
+        keepSaveConfirm = true;
+        exitToViewOnly();
+      }
       return;
     }
     setSync("Saving…", true);
@@ -478,18 +507,40 @@ window.NUC_REALTIME_CONFIG = {
     })
       .then(function (r) { return r.json(); })
       .then(function (data) {
-        setSaveButtonState(false);
+        // An auto-save that was already in flight when Save was
+        // clicked must not touch the UI; the explicit save decides.
+        if (!isManual && manualSaving) return;
         if (data && data.ok) {
           dirty = false;
           updatedAt = data.updatedAt || updatedAt;
-          var t = showSavedConfirm();
-          setSync("<b>✓ Saved at " + esc(t) + " — everyone sees this version.</b>" + (updatedAt ? " · " + esc(updatedAt) : ""), true);
+          if (isManual) {
+            manualSaving = false;
+            logoutBtn.disabled = false;
+            keepSaveConfirm = true;
+            exitToViewOnly();
+            var t = timeNow();
+            if (saveConfirm) {
+              saveConfirm.textContent = "✓ Saved at " + t + " — everyone sees this version.";
+              saveConfirm.hidden = false;
+            }
+            setSync("<b>✓ Saved at " + esc(t) + " — everyone sees this version.</b>" + (updatedAt ? " · " + esc(updatedAt) : ""), true);
+          } else {
+            setSaveButtonState(false);
+            var at = showSavedConfirm();
+            setSync("<b>✓ Saved at " + esc(at) + " — everyone sees this version.</b>" + (updatedAt ? " · " + esc(updatedAt) : ""), true);
+          }
         } else {
+          // Save failed: stay in edit mode with the error showing,
+          // so no edit is lost. Re-rendering unlocks the form.
+          if (isManual) { manualSaving = false; logoutBtn.disabled = false; render(); }
+          setSaveButtonState(false);
           if (saveConfirm) saveConfirm.hidden = true;
           setSync("<b>Save failed:</b> " + esc((data && data.error) || "server rejected the save") + ". Your edits are still on this screen — press Save to try again.", true);
         }
       })
       .catch(function () {
+        if (!isManual && manualSaving) return;
+        if (isManual) { manualSaving = false; logoutBtn.disabled = false; render(); }
         setSaveButtonState(false);
         if (saveConfirm) saveConfirm.hidden = true;
         setSync("<b>Save failed — could not reach the server.</b> Your edits are still on this screen — press Save to try again.", true);
@@ -661,6 +712,23 @@ window.NUC_REALTIME_CONFIG = {
     s.content = serializeContent(values);
     return s;
   }
+  function flushPendingEdits() {
+    // Pull any just-typed field values into the sessions before an
+    // explicit Save, so the saved plan includes them even if their
+    // change event has not fired yet.
+    var inputs = modulesEl.querySelectorAll("input.field[data-key], select.field[data-key]");
+    for (var i = 0; i < inputs.length; i++) {
+      var s = findSession(inputs[i].dataset.id);
+      if (!s) continue;
+      if (inputs[i].dataset.key === "status") {
+        s.status = isPast(s.date) ? "Completed" : "Upcoming";
+      } else {
+        s[inputs[i].dataset.key] = inputs[i].value.trim() || "TBD";
+      }
+    }
+    var areas = modulesEl.querySelectorAll(".content-input");
+    for (var j = 0; j < areas.length; j++) updateContentField(areas[j]);
+  }
   modulesEl.addEventListener("change", function (e) {
     var t = e.target;
     if (t.classList.contains("date-part")) { setDatePart(t.dataset.id, t.dataset.part, t.value); return; }
@@ -699,6 +767,7 @@ window.NUC_REALTIME_CONFIG = {
     if (e.target.classList && e.target.classList.contains("content-input")) editingField = false;
   });
   modulesEl.addEventListener("click", function (e) {
+    if (manualSaving) return; // form is locked until the explicit save resolves
     var head = e.target.closest("[data-month-toggle]");
     if (head) {
       var mid = head.getAttribute("data-month-toggle");
@@ -712,12 +781,14 @@ window.NUC_REALTIME_CONFIG = {
     }
     var sb = e.target.closest(".save-month");
     if (sb) {
-      // Per-month Save: same as the header Save — cancel any pending
-      // auto-save debounce and save the whole plan right away, with
-      // the same green "✓ Saved at …" confirmation under the header.
+      // Per-month Save: cancel any pending auto-save debounce, save
+      // the whole plan right away, and on success return to
+      // view-only with the green "✓ Saved at …" confirmation
+      // showing. On failure the page stays in edit mode.
       clearTimeout(saveTimer);
       saveTimer = null;
       editingField = false;
+      flushPendingEdits();
       save(true);
       return;
     }
@@ -771,6 +842,8 @@ window.NUC_REALTIME_CONFIG = {
           if (data && (data.ok || (msg && msg.indexOf("Unauthorized") !== 0))) {
             loggedIn = true;
             authHash = hash;
+            keepSaveConfirm = false;
+            if (saveConfirm) saveConfirm.hidden = true;
             errEl.textContent = "";
             document.getElementById("loginPass").value = "";
             loginDialog.close();
@@ -787,24 +860,15 @@ window.NUC_REALTIME_CONFIG = {
         });
     });
   });
-  if (saveBtn) {
-    saveBtn.addEventListener("click", function () {
-      // Explicit Save: cancel any pending auto-save debounce and
-      // save immediately, with instant feedback + a timestamped
-      // confirmation under the header.
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      editingField = false;
-      save(true);
-    });
-  }
   logoutBtn.addEventListener("click", function () {
     // Log out does NOT save — it only exits edit mode. Cancel any
     // pending auto-save so logging out never triggers a save.
-    // The Save button above is the way to be sure edits are saved.
+    // A month's blue Save button is the way to be sure edits are
+    // saved; a successful Save returns to view-only on its own.
     clearTimeout(saveTimer);
     saveTimer = null;
     setSaveButtonState(false);
+    keepSaveConfirm = false;
     if (saveConfirm) saveConfirm.hidden = true;
     loggedIn = false; authHash = null; render(); load();
   });
