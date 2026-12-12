@@ -48,6 +48,17 @@ h1 { font-size: 26px; line-height: 1.25; margin: 0; letter-spacing: -0.02em; }
 .btn.ghost { background: #fff; color: var(--ink); border: 1px solid var(--line); }
 .btn.save { background: var(--accent); color: #fff; }
 .btn:disabled { opacity: .45; cursor: default; }
+.btn.danger { background: #d70015; color: #fff; }
+/* Per-session Delete (edit mode only), under the Status dropdown. */
+.delete-session {
+  display: block; margin-top: 8px;
+  appearance: none; cursor: pointer; font: inherit; font-size: 13px; font-weight: 600;
+  background: #fdecea; color: #b3261e; border: 1px solid #f2c6c2;
+  padding: 5px 12px; border-radius: 999px; white-space: nowrap;
+}
+.delete-session:hover { background: #fadcd9; }
+.delete-session:disabled { opacity: .45; cursor: default; }
+.empty-month { padding: 16px 14px; color: var(--muted); font-size: 14px; }
 /* Edit while already editing: filled dark to show the active state,
    even though the button is disabled (clicking it does nothing). */
 .btn.edit-active { background: var(--ink); color: #fff; }
@@ -98,6 +109,7 @@ td .placeholder { color: #a1a1a6; }
 .pill.upcoming { background: var(--green-bg); color: var(--green-ink); }
 .pill.upcoming::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #34a853; }
 .pill.completed { background: var(--grey-bg); color: var(--grey-ink); }
+.pill.cancelled { background: #fdecea; color: #b3261e; }
 .field, select.field, input.field, textarea.field {
   font: inherit; font-size: 14px; color: var(--ink);
   border: 1px solid transparent; border-radius: 8px; padding: 6px 8px; background: transparent; width: 100%;
@@ -171,6 +183,15 @@ footer { color: var(--muted); font-size: 13px; margin-top: 8px; }
   <div id="modules"></div>
 </div>
 
+<dialog id="deleteDialog" aria-labelledby="deleteDialogTitle">
+  <h3 id="deleteDialogTitle">Delete this session?</h3>
+  <p style="margin:0;font-size:14px;color:var(--muted)">This removes the session from the plan for everyone. This cannot be undone.</p>
+  <div class="row">
+    <button class="btn ghost" type="button" id="deleteCancel">Cancel</button>
+    <button class="btn danger" type="button" id="deleteConfirm">Delete</button>
+  </div>
+</dialog>
+
 <dialog id="loginDialog">
   <form method="dialog" id="loginForm">
     <h3>Log in to edit</h3>
@@ -229,28 +250,32 @@ window.NUC_REALTIME_CONFIG = {
   var MONTH_NAMES = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   var WEEKDAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 
-  // Content is a FIXED format: these five labels live in code and are
+  // Content is a FIXED format: these four labels live in code and are
   // never editable. The coach only fills in each label's value. Storage
-  // stays one string in the backend, joined as five "Label: value"
+  // stays one string in the backend, joined as four "Label: value"
   // lines (line breaks inside a value are preserved as-is).
-  var CONTENT_LABELS = ["Warmup drill", "Situation chunk", "Advance touchbase", "Mini", "Scrim"];
-  // Label matchers for parsing saved content back into the five fields.
+  var CONTENT_LABELS = ["Warmup drill", "Situation chunk", "Advance touchbase", "Mini"];
+  // Label matchers for parsing saved content back into the four fields.
   // The first also tolerates the "Warmudrill:" typo already saved in
   // the first January session, normalizing it to "Warmup drill:".
   var CONTENT_LABEL_PATTERNS = [
     /warm\s*-?\s*up\s+drill|warmudrill|warmupdrill/i,
     /situation\s+chunk/i,
     /advance\s+touchbase/i,
-    /mini/i,
-    /scrim/i
+    /mini/i
   ];
+  // A legacy "Scrim:" line in already-saved content is dropped on
+  // parse (along with any continuation lines under it), never shown,
+  // and never written back on save.
+  var LEGACY_DROPPED_LABEL = /^\s*(?:\d+\s*[.)]\s*)?scrim\s*[:：]/i;
   function parseContent(raw) {
-    var values = ["", "", "", "", ""];
+    var values = ["", "", "", ""];
     var v = raw == null ? "" : String(raw);
     var t = v.trim();
     if (!t || t === "TBD" || t === "To be filled in by the coach") return values;
-    var current = -1;
+    var current = -1; // -2 = inside a dropped legacy section
     v.split(/\r\n|\r|\n/).forEach(function (line) {
+      if (LEGACY_DROPPED_LABEL.test(line)) { current = -2; return; }
       var matched = -1, rest = "";
       for (var i = 0; i < CONTENT_LABEL_PATTERNS.length; i++) {
         var m = line.match(new RegExp("^\\s*(?:\\d+\\s*[.)]\\s*)?(?:" +
@@ -262,7 +287,7 @@ window.NUC_REALTIME_CONFIG = {
         values[matched] = values[matched] ? values[matched] + "\n" + rest : rest;
       } else if (current >= 0) {
         values[current] += "\n" + line; // continuation line of a multi-line value
-      } else if (line.trim()) {
+      } else if (current === -1 && line.trim()) {
         // Free-form text before any label: keep it rather than lose it.
         values[0] = values[0] ? values[0] + "\n" + line : line;
       }
@@ -275,7 +300,7 @@ window.NUC_REALTIME_CONFIG = {
       return val ? label + ": " + val : label + ":";
     }).join("\n");
   }
-  var CONTENT_TEMPLATE = serializeContent(["", "", "", "", ""]);
+  var CONTENT_TEMPLATE = serializeContent(["", "", "", ""]);
   function contentValue(session) {
     // Canonical stored form: fixed labels, typo normalized.
     return serializeContent(parseContent(session && session.content));
@@ -314,6 +339,8 @@ window.NUC_REALTIME_CONFIG = {
   var logoutBtn = document.getElementById("logoutBtn");
   var saveConfirm = document.getElementById("saveConfirm");
   var loginDialog = document.getElementById("loginDialog");
+  var deleteDialog = document.getElementById("deleteDialog");
+  var pendingDeleteId = null; // session awaiting delete confirmation
 
   function sha256Hex(str) {
     var data = new TextEncoder().encode(str);
@@ -343,17 +370,33 @@ window.NUC_REALTIME_CONFIG = {
     var today = new Date(); today.setHours(0, 0, 0, 0);
     return new Date(iso + "T12:00:00") < today;
   }
+  function isCancelled(s) {
+    return !!s && s.status === "Cancelled";
+  }
+  function displayStatus(s) {
+    // Cancelled wins over the date: a cancelled session shows
+    // Cancelled whether its date is in the future or the past.
+    // Otherwise status is derived from the date only: past date =
+    // Completed, anything else (future date or no date yet) =
+    // Upcoming — even if the stored Status says Completed.
+    if (isCancelled(s)) return "Cancelled";
+    return isPast(s && s.date) ? "Completed" : "Upcoming";
+  }
   function isSessionDone(s) {
-    // Done ONLY when the session has a date and that date has passed.
-    // The stored Status field alone never marks a session done, so a
-    // future session stays normal even if its Status says Completed.
+    // Done when the session is Cancelled (so its row grays out like
+    // a finished session), or when it has a date and that date has
+    // passed. A stored Completed alone never marks a session done,
+    // so a future session stays normal even if its Status says so.
+    if (isCancelled(s)) return true;
     if (!s || !s.date) return false;
     return isPast(s.date);
   }
   function isMonthDone(rows) {
-    // A month is done only when every session has a date and every
-    // date has passed.
-    return rows.length > 0 && rows.every(function (s) { return !!s.date && isPast(s.date); });
+    // A month is done only when every session is past-dated or
+    // Cancelled.
+    return rows.length > 0 && rows.every(function (s) {
+      return isCancelled(s) || (!!s.date && isPast(s.date));
+    });
   }
   function daysInMonth(y, m) { return new Date(y, m, 0).getDate(); }
 
@@ -521,7 +564,7 @@ window.NUC_REALTIME_CONFIG = {
       keepSaveConfirm = false;
       setSaveButtonState(true);
       if (saveConfirm) saveConfirm.hidden = true;
-      var fields = modulesEl.querySelectorAll(".field, .add-row");
+      var fields = modulesEl.querySelectorAll(".field, .add-row, .delete-session");
       for (var i = 0; i < fields.length; i++) fields[i].disabled = true;
       logoutBtn.disabled = true;
     }
@@ -654,7 +697,9 @@ window.NUC_REALTIME_CONFIG = {
     var html = "";
     MONTHS.forEach(function (m) {
       var rows = sessions.filter(function (s) { return s.month === m[0]; });
-      if (!rows.length) return;
+      // An empty month still renders (e.g. after deleting its last
+      // session) so its Add / Edit / Save buttons stay available and
+      // a session can be added back.
       var monthDone = isMonthDone(rows);
       var collapsed = false;
       if (monthDone) {
@@ -667,24 +712,29 @@ window.NUC_REALTIME_CONFIG = {
       } else {
         headHtml = '<h2>' + esc(m[1]) + '</h2>';
       }
-      html += '<section class="module' + (monthDone ? " done" : "") + (collapsed ? " collapsed" : "") + '">' + headHtml + '<div class="card"><table><thead><tr>' +
-        "<th>Date</th><th>Time</th><th>Duration</th><th>Content</th><th>Status</th>" +
-        "</tr></thead><tbody>";
+      html += '<section class="module' + (monthDone ? " done" : "") + (collapsed ? " collapsed" : "") + '">' + headHtml + '<div class="card">';
+      if (!rows.length) {
+        html += '<div class="empty-month">No training sessions scheduled.</div>';
+      } else {
+        html += '<table><thead><tr>' +
+          "<th>Date</th><th>Time</th><th>Duration</th><th>Content</th><th>Status</th>" +
+          "</tr></thead><tbody>";
+      }
       rows.forEach(function (s) {
-        var locked = isPast(s.date);
-        // Displayed status is derived from the date only: past date =
-        // Completed, anything else (future date or no date yet) =
-        // Upcoming — even if the stored Status says Completed.
-        var status = locked ? "Completed" : "Upcoming";
+        // Cancelled overrides the date-derived status (see
+        // displayStatus); a cancelled row also grays out via
+        // isSessionDone, like a finished session.
+        var status = displayStatus(s);
         var done = isSessionDone(s);
         var statusHtml;
         if (!loggedIn) {
-          statusHtml = '<span class="pill ' + (status === "Completed" ? "completed" : "upcoming") + '">' + esc(status) + "</span>";
+          statusHtml = '<span class="pill ' + status.toLowerCase() + '">' + esc(status) + "</span>";
         } else {
           statusHtml = '<select class="field" data-id="' + esc(s.id) + '" data-key="status">' +
-            ["Upcoming", "Completed"].map(function (o) {
+            ["Upcoming", "Completed", "Cancelled"].map(function (o) {
               return '<option' + (status === o ? " selected" : "") + ">" + o + "</option>";
-            }).join("") + "</select>";
+            }).join("") + "</select>" +
+            '<button class="delete-session" type="button" data-id="' + esc(s.id) + '" aria-label="Delete this session">Delete</button>';
         }
         html += '<tr class="' + (done ? "done locked" : "") + '">' +
           '<td data-label="Date">' + dateCell(s) + "</td>" +
@@ -693,7 +743,8 @@ window.NUC_REALTIME_CONFIG = {
           '<td data-label="Content">' + textCell(s, "content") + "</td>" +
           '<td data-label="Status">' + statusHtml + "</td></tr>";
       });
-      html += "</tbody></table></div>";
+      if (rows.length) html += "</tbody></table>";
+      html += "</div>";
       if (loggedIn) {
         // Edit mode: Add, Edit (active/disabled — already editing), Save.
         html += '<div class="module-actions"><button class="btn ghost add-row" data-month="' + esc(m[0]) + '">+ Add a training session</button><button class="btn edit-month edit-active" type="button" disabled aria-pressed="true" title="You are editing">Edit</button><button class="btn save save-month" type="button">Save</button></div>';
@@ -739,8 +790,9 @@ window.NUC_REALTIME_CONFIG = {
     if (y && m && d) {
       s.date = y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
       // Keep the stored status in step with the date-derived rule:
-      // past date = Completed, future date = Upcoming.
-      s.status = isPast(s.date) ? "Completed" : "Upcoming";
+      // past date = Completed, future date = Upcoming. A Cancelled
+      // session stays Cancelled when its date changes.
+      if (!isCancelled(s)) s.status = isPast(s.date) ? "Completed" : "Upcoming";
       scheduleSave();
     } else {
       // Not a complete date yet: keep s.date empty and do not save.
@@ -768,7 +820,10 @@ window.NUC_REALTIME_CONFIG = {
       var s = findSession(inputs[i].dataset.id);
       if (!s) continue;
       if (inputs[i].dataset.key === "status") {
-        s.status = isPast(s.date) ? "Completed" : "Upcoming";
+        // Cancelled is kept as picked; Upcoming / Completed follow
+        // the date-derived rule.
+        s.status = inputs[i].value === "Cancelled" ? "Cancelled"
+          : (isPast(s.date) ? "Completed" : "Upcoming");
       } else {
         s[inputs[i].dataset.key] = inputs[i].value.trim() || "TBD";
       }
@@ -787,9 +842,15 @@ window.NUC_REALTIME_CONFIG = {
     if (!s || !t.dataset.key) return;
     s[t.dataset.key] = t.value.trim() || "TBD";
     if (t.dataset.key === "status") {
-      // Status follows the date, not the other way round: only a
-      // session whose date has passed can be Completed.
-      s.status = isPast(s.date) ? "Completed" : "Upcoming";
+      // Cancelled is kept as picked and overrides the date, so a
+      // session called off for low numbers shows Cancelled (grayed
+      // out) even before its date. Picking Upcoming again restores
+      // the date-derived display. Otherwise status follows the
+      // date, not the other way round: only a session whose date
+      // has passed can be Completed.
+      if (s.status !== "Cancelled") {
+        s.status = isPast(s.date) ? "Completed" : "Upcoming";
+      }
       render();
     }
     scheduleSave();
@@ -852,6 +913,15 @@ window.NUC_REALTIME_CONFIG = {
       save(true);
       return;
     }
+    var db = e.target.closest(".delete-session");
+    if (db) {
+      if (!loggedIn) return; // Delete exists only in edit mode
+      // Confirm first — nothing is removed until Delete is clicked
+      // in the dialog.
+      pendingDeleteId = db.dataset.id;
+      if (typeof deleteDialog.showModal === "function") deleteDialog.showModal();
+      return;
+    }
     var b = e.target.closest(".add-row");
     if (!b) return;
     var month = b.dataset.month;
@@ -867,6 +937,28 @@ window.NUC_REALTIME_CONFIG = {
     if (!head) return;
     e.preventDefault();
     head.click();
+  });
+
+  // ---- delete confirmation ----
+  document.getElementById("deleteCancel").addEventListener("click", function () {
+    pendingDeleteId = null;
+    deleteDialog.close();
+  });
+  deleteDialog.addEventListener("close", function () { pendingDeleteId = null; });
+  document.getElementById("deleteConfirm").addEventListener("click", function () {
+    var id = pendingDeleteId;
+    pendingDeleteId = null;
+    deleteDialog.close();
+    if (!id || !loggedIn || manualSaving) return;
+    // Keep any just-typed values in the remaining sessions, then
+    // remove only this one session. Deleting a month's last session
+    // is fine — the month module stays with its Add / Edit / Save
+    // buttons. Stay in edit mode and auto-save like other edits.
+    flushPendingEdits();
+    sessions = sessions.filter(function (s) { return s.id !== id; });
+    editingField = false;
+    scheduleSave();
+    render();
   });
 
   // ---- login ----
