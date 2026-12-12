@@ -31,7 +31,7 @@ body {
   padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
 }
 .wrap { max-width: 920px; margin: 0 auto; padding: 28px 20px 60px; }
-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 8px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
 h1 { font-size: 26px; line-height: 1.25; margin: 0; letter-spacing: -0.02em; }
 .sub { color: var(--muted); font-size: 14px; margin: 6px 0 0; }
 .badge {
@@ -56,7 +56,7 @@ h1 { font-size: 26px; line-height: 1.25; margin: 0; letter-spacing: -0.02em; }
 .btn.save.is-disabled { background: #e8e8ed; color: #a1a1a6; opacity: 1; cursor: default; }
 .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .sync { font-size: 13px; color: var(--muted); margin: 10px 0 8px; }
-.sync[hidden], #placeholderNote[hidden], #syncBadge[hidden] { display: none !important; }
+.sync[hidden], #placeholderNote[hidden], #syncBadge[hidden], #modeBadge[hidden] { display: none !important; }
 .save-confirm {
   display: flex; align-items: center; gap: 6px;
   font-size: 14px; font-weight: 600; color: var(--green-ink);
@@ -161,7 +161,7 @@ footer { color: var(--muted); font-size: 13px; margin-top: 8px; }
   <header>
     <div>
       <h1>NUC Training Plan</h1>
-      <span class="badge" id="modeBadge">View only</span>
+      <span class="badge" id="modeBadge" hidden>Editing as coach</span>
       <span class="badge warn" id="syncBadge" hidden>Demo mode — not synced</span>
     </div>
     <div class="header-actions">
@@ -429,10 +429,13 @@ window.NUC_REALTIME_CONFIG = {
     }
   }
   function setMode() {
-    modeBadge.textContent = loggedIn ? "Editing as coach" : "View only";
+    // No badge for members: the "View only" badge is gone. The
+    // badge only appears in edit mode ("Editing as coach").
+    modeBadge.hidden = !loggedIn;
+    modeBadge.textContent = "Editing as coach";
     // The sync status line and the placeholder explanation are
     // technical details for editors only. View-only members see
-    // just the title, the View only badge, and the tables.
+    // just the title, the Log in button, and the tables.
     syncLine.hidden = !loggedIn;
     if (placeholderNote) placeholderNote.hidden = !loggedIn;
     if (!loggedIn) syncBadge.hidden = true;
