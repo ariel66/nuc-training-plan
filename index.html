@@ -95,8 +95,15 @@ td .placeholder { color: #a1a1a6; }
 }
 .field:hover { background: #f5f5f7; }
 .field:focus { outline: none; border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px rgba(0,113,227,.15); }
-textarea.field { resize: vertical; min-height: 118px; line-height: 1.5; }
-.content-text { white-space: pre-wrap; line-height: 1.55; overflow-wrap: break-word; }
+textarea.field { resize: vertical; line-height: 1.5; }
+.content-text { line-height: 1.55; overflow-wrap: break-word; }
+.content-item { margin-bottom: 5px; }
+.content-item:last-child { margin-bottom: 0; }
+.content-item .content-label { font-weight: 600; }
+.content-value { white-space: pre-wrap; overflow-wrap: break-word; }
+.content-fields { display: grid; gap: 10px; }
+.content-field .content-label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+textarea.content-input { min-height: 54px; border-color: var(--line); background: #fff; line-height: 1.45; }
 @media (min-width: 641px) {
   th:nth-child(4), td:nth-child(4) { width: 34%; min-width: 230px; }
 }
@@ -200,12 +207,56 @@ window.NUC_REALTIME_CONFIG = {
   var MONTH_NAMES = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   var WEEKDAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 
-  var CONTENT_TEMPLATE = "Warmup drill:\nSituation chunk:\nAdvance touchbase:\nMini:\nScrim:";
-  function contentValue(session) {
-    var v = session && session.content != null ? String(session.content) : "";
+  // Content is a FIXED format: these five labels live in code and are
+  // never editable. The coach only fills in each label's value. Storage
+  // stays one string in the backend, joined as five "Label: value"
+  // lines (line breaks inside a value are preserved as-is).
+  var CONTENT_LABELS = ["Warmup drill", "Situation chunk", "Advance touchbase", "Mini", "Scrim"];
+  // Label matchers for parsing saved content back into the five fields.
+  // The first also tolerates the "Warmudrill:" typo already saved in
+  // the first January session, normalizing it to "Warmup drill:".
+  var CONTENT_LABEL_PATTERNS = [
+    /warm\s*-?\s*up\s+drill|warmudrill|warmupdrill/i,
+    /situation\s+chunk/i,
+    /advance\s+touchbase/i,
+    /mini/i,
+    /scrim/i
+  ];
+  function parseContent(raw) {
+    var values = ["", "", "", "", ""];
+    var v = raw == null ? "" : String(raw);
     var t = v.trim();
-    if (!t || t === "TBD" || t === "To be filled in by the coach") return CONTENT_TEMPLATE;
-    return v;
+    if (!t || t === "TBD" || t === "To be filled in by the coach") return values;
+    var current = -1;
+    v.split(/\r\n|\r|\n/).forEach(function (line) {
+      var matched = -1, rest = "";
+      for (var i = 0; i < CONTENT_LABEL_PATTERNS.length; i++) {
+        var m = line.match(new RegExp("^\\s*(?:\\d+\\s*[.)]\\s*)?(?:" +
+          CONTENT_LABEL_PATTERNS[i].source + ")\\s*[:：][ \\t]?(.*)$", "i"));
+        if (m) { matched = i; rest = m[1].replace(/^[ \t]+/, ""); break; }
+      }
+      if (matched >= 0) {
+        current = matched;
+        values[matched] = values[matched] ? values[matched] + "\n" + rest : rest;
+      } else if (current >= 0) {
+        values[current] += "\n" + line; // continuation line of a multi-line value
+      } else if (line.trim()) {
+        // Free-form text before any label: keep it rather than lose it.
+        values[0] = values[0] ? values[0] + "\n" + line : line;
+      }
+    });
+    return values.map(function (x) { return x.replace(/\s+$/, ""); });
+  }
+  function serializeContent(values) {
+    return CONTENT_LABELS.map(function (label, i) {
+      var val = String(values && values[i] != null ? values[i] : "").replace(/\s+$/, "");
+      return val ? label + ": " + val : label + ":";
+    }).join("\n");
+  }
+  var CONTENT_TEMPLATE = serializeContent(["", "", "", "", ""]);
+  function contentValue(session) {
+    // Canonical stored form: fixed labels, typo normalized.
+    return serializeContent(parseContent(session && session.content));
   }
 
   // Built-in starting plan: 6 sessions, dates empty for the coach to pick.
@@ -482,9 +533,22 @@ window.NUC_REALTIME_CONFIG = {
   }
   function textCell(s, key, label) {
     if (key === "content") {
-      var cv = contentValue(s);
-      if (!loggedIn) return '<div class="content-text">' + esc(cv) + "</div>";
-      return '<textarea class="field" rows="5" data-id="' + esc(s.id) + '" data-key="content" aria-label="Content">' + esc(cv) + "</textarea>";
+      var values = parseContent(s.content);
+      if (!loggedIn) {
+        return '<div class="content-text">' + CONTENT_LABELS.map(function (label, i) {
+          return '<div class="content-item"><span class="content-label">' + esc(label) + ":</span>" +
+            (values[i] ? ' <span class="content-value">' + esc(values[i]) + "</span>" : "") + "</div>";
+        }).join("") + "</div>";
+      }
+      // Edit mode: the label is plain text (not an input), so it cannot
+      // be renamed, deleted, reordered, or added to. Only the value
+      // textarea beside/under it is editable.
+      return '<div class="content-fields">' + CONTENT_LABELS.map(function (label, i) {
+        return '<div class="content-field"><span class="content-label">' + esc(label) + ":</span>" +
+          '<textarea class="field content-input" rows="2" data-id="' + esc(s.id) +
+          '" data-content-index="' + i + '" aria-label="' + esc(label) + '">' +
+          esc(values[i]) + "</textarea></div>";
+      }).join("") + "</div>";
     }
     var v = s[key] || "";
     var ph = v === "TBD" ? "e.g. 9:30 AM" : "";
@@ -589,16 +653,24 @@ window.NUC_REALTIME_CONFIG = {
   }
 
   // ---- events (delegated) ----
+  function updateContentField(t) {
+    var s = findSession(t.dataset.id);
+    if (!s) return null;
+    var values = parseContent(s.content);
+    values[+t.dataset.contentIndex] = t.value;
+    s.content = serializeContent(values);
+    return s;
+  }
   modulesEl.addEventListener("change", function (e) {
     var t = e.target;
     if (t.classList.contains("date-part")) { setDatePart(t.dataset.id, t.dataset.part, t.value); return; }
+    if (t.classList.contains("content-input")) {
+      if (updateContentField(t)) scheduleSave();
+      return;
+    }
     var s = findSession(t.dataset.id);
     if (!s || !t.dataset.key) return;
-    if (t.dataset.key === "content") {
-      s.content = t.value.trim() ? t.value : CONTENT_TEMPLATE;
-    } else {
-      s[t.dataset.key] = t.value.trim() || "TBD";
-    }
+    s[t.dataset.key] = t.value.trim() || "TBD";
     if (t.dataset.key === "status") {
       // Status follows the date, not the other way round: only a
       // session whose date has passed can be Completed.
@@ -609,11 +681,22 @@ window.NUC_REALTIME_CONFIG = {
   });
   modulesEl.addEventListener("input", function (e) {
     var t = e.target;
-    if (t.dataset && t.dataset.key && t.tagName === "TEXTAREA") {
+    if (t.classList && t.classList.contains("content-input")) {
       editingField = true;
-      var s = findSession(t.dataset.id);
-      if (s) { s.content = t.value; dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(function () { editingField = false; save(); }, 1200); }
+      if (updateContentField(t)) {
+        dirty = true;
+        clearTimeout(saveTimer);
+        // editingField stays true while the field keeps focus, so the
+        // 5-second poll never re-renders over in-progress typing.
+        saveTimer = setTimeout(function () { save(); }, 1200);
+      }
     }
+  });
+  modulesEl.addEventListener("focusin", function (e) {
+    if (e.target.classList && e.target.classList.contains("content-input")) editingField = true;
+  });
+  modulesEl.addEventListener("focusout", function (e) {
+    if (e.target.classList && e.target.classList.contains("content-input")) editingField = false;
   });
   modulesEl.addEventListener("click", function (e) {
     var head = e.target.closest("[data-month-toggle]");
