@@ -48,6 +48,12 @@ h1 { font-size: 26px; line-height: 1.25; margin: 0; letter-spacing: -0.02em; }
 .btn.ghost { background: #fff; color: var(--ink); border: 1px solid var(--line); }
 .btn.save { background: var(--accent); color: #fff; }
 .btn:disabled { opacity: .45; cursor: default; }
+/* Edit while already editing: filled dark to show the active state,
+   even though the button is disabled (clicking it does nothing). */
+.btn.edit-active { background: var(--ink); color: #fff; }
+.btn.edit-active:disabled { opacity: 1; cursor: default; }
+/* Save in view-only: greyed out, nothing to save until editing. */
+.btn.save.is-disabled { background: #e8e8ed; color: #a1a1a6; opacity: 1; cursor: default; }
 .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .sync { font-size: 13px; color: var(--muted); margin: 10px 0 8px; }
 .sync[hidden], #placeholderNote[hidden], #syncBadge[hidden] { display: none !important; }
@@ -110,9 +116,23 @@ textarea.content-input { min-height: 54px; border-color: var(--line); background
 @media (min-width: 641px) {
   th:nth-child(4), td:nth-child(4) { width: 34%; min-width: 230px; }
 }
+@media (min-width: 901px) {
+  /* Wide enough for Month + Day + Year on one line (204px of
+     dropdowns + cell padding), without squeezing other columns. */
+  th:nth-child(1), td:nth-child(1) { width: 232px; min-width: 232px; }
+}
 select.field { background: #fff; border-color: var(--line); width: auto; margin-right: 4px; }
-.date-pick { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
-.date-pick select { width: auto; }
+/* Date picker: Month, Day, Year always on ONE row, never wrapping
+   Year underneath. Compact fixed-width dropdowns (204px total incl.
+   gaps) fit the desktop Date column and narrow mobile widths. */
+.date-pick { display: flex; gap: 4px; flex-wrap: nowrap; align-items: center; }
+.date-pick select.field {
+  width: auto; min-width: 0; margin-right: 0;
+  font-size: 13px; padding: 5px 6px;
+}
+.date-pick select[data-part="m"] { width: 68px; }
+.date-pick select[data-part="d"] { width: 56px; }
+.date-pick select[data-part="y"] { width: 72px; }
 .add-row { margin-top: 10px; }
 .module-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
 .module-actions .add-row { margin-top: 0; }
@@ -371,7 +391,10 @@ window.NUC_REALTIME_CONFIG = {
     // month module, next to "+ Add a training session".
     var monthBtns = modulesEl.querySelectorAll(".save-month");
     for (var i = 0; i < monthBtns.length; i++) {
-      monthBtns[i].disabled = !!saving;
+      // In view-only Save stays disabled/greyed — nothing to save
+      // until the coach logs in and edits.
+      monthBtns[i].disabled = !!saving || !loggedIn;
+      monthBtns[i].classList.toggle("is-disabled", !loggedIn);
       monthBtns[i].textContent = saving ? "Saving…" : "Save";
     }
   }
@@ -455,10 +478,17 @@ window.NUC_REALTIME_CONFIG = {
       .catch(function () {});
   }
   function exitToViewOnly() {
-    // Same end state as Log out: view-only, no auth kept. Any
+    // View-only end state after a successful explicit Save. Any
     // incomplete date pick was never saved, so drop it; the local
     // sessions are exactly what was just saved, and the 5-second
     // poll keeps view-only in sync from here.
+    // The already-verified authHash is kept in memory for this page
+    // load only, so clicking Edit goes straight back to edit mode
+    // without re-entering the password. It is never persisted:
+    // reloading the page clears it (Edit prompts login again), and
+    // Log out clears it too. A fresh visitor who has not logged in
+    // on this page load has no authHash, so Edit opens the login
+    // dialog for them — login is never bypassed.
     clearTimeout(saveTimer);
     saveTimer = null;
     editingField = false;
@@ -467,7 +497,15 @@ window.NUC_REALTIME_CONFIG = {
       else { delete s._y; delete s._m; delete s._d; }
     });
     loggedIn = false;
-    authHash = null;
+    render();
+  }
+  function reenterEditMode() {
+    // Back to editable using the auth verified earlier in this page
+    // load (kept in memory after Save). Only called when authHash
+    // is present; otherwise Edit opens the login dialog instead.
+    loggedIn = true;
+    keepSaveConfirm = false;
+    if (saveConfirm) saveConfirm.hidden = true;
     render();
   }
   function save(isManual) {
@@ -657,7 +695,13 @@ window.NUC_REALTIME_CONFIG = {
       });
       html += "</tbody></table></div>";
       if (loggedIn) {
-        html += '<div class="module-actions"><button class="btn ghost add-row" data-month="' + esc(m[0]) + '">+ Add a training session</button><button class="btn save save-month" type="button">Save</button></div>';
+        // Edit mode: Add, Edit (active/disabled — already editing), Save.
+        html += '<div class="module-actions"><button class="btn ghost add-row" data-month="' + esc(m[0]) + '">+ Add a training session</button><button class="btn edit-month edit-active" type="button" disabled aria-pressed="true" title="You are editing">Edit</button><button class="btn save save-month" type="button">Save</button></div>';
+      } else {
+        // View-only: Edit (login dialog for a fresh visitor, or
+        // straight back to edit mode if this page load already
+        // verified the login) next to a disabled/greyed Save.
+        html += '<div class="module-actions"><button class="btn ghost edit-month" type="button" aria-pressed="false">Edit</button><button class="btn save save-month is-disabled" type="button" disabled>Save</button></div>';
       }
       html += "</section>";
     });
@@ -782,8 +826,21 @@ window.NUC_REALTIME_CONFIG = {
       }
       return;
     }
+    var eb = e.target.closest(".edit-month");
+    if (eb) {
+      // In edit mode the Edit button is disabled/active and
+      // clicking does nothing. In view-only: if this page load
+      // already verified the login (e.g. Save just returned here),
+      // Edit goes straight back to edit mode; a fresh visitor who
+      // has not logged in gets the existing login dialog — Edit
+      // never bypasses login for someone unauthenticated.
+      if (!loggedIn && authHash) reenterEditMode();
+      else if (!loggedIn) openLoginDialog();
+      return;
+    }
     var sb = e.target.closest(".save-month");
     if (sb) {
+      if (!loggedIn) return; // view-only Save is disabled/greyed
       // Per-month Save: cancel any pending auto-save debounce, save
       // the whole plan right away, and on success return to
       // view-only with the green "✓ Saved at …" confirmation
@@ -813,11 +870,12 @@ window.NUC_REALTIME_CONFIG = {
   });
 
   // ---- login ----
-  loginBtn.addEventListener("click", function () {
+  function openLoginDialog() {
     document.getElementById("loginErr").textContent = "";
     document.getElementById("loginPass").value = "";
     if (typeof loginDialog.showModal === "function") loginDialog.showModal();
-  });
+  }
+  loginBtn.addEventListener("click", openLoginDialog);
   document.getElementById("loginForm").addEventListener("submit", function (e) {
     e.preventDefault();
     var user = document.getElementById("loginUser").value.trim();
@@ -868,6 +926,8 @@ window.NUC_REALTIME_CONFIG = {
     // pending auto-save so logging out never triggers a save.
     // A month's blue Save button is the way to be sure edits are
     // saved; a successful Save returns to view-only on its own.
+    // Log out also clears the in-memory auth, so Edit prompts for
+    // the password again afterwards (as does reloading the page).
     clearTimeout(saveTimer);
     saveTimer = null;
     setSaveButtonState(false);
