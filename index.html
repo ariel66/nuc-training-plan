@@ -113,7 +113,11 @@ textarea.field { resize: vertical; line-height: 1.5; }
 .content-value { white-space: pre-wrap; overflow-wrap: break-word; }
 .content-fields { display: grid; gap: 10px; }
 .content-field .content-label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 3px; }
-textarea.content-input { min-height: 54px; border-color: var(--line); background: #fff; line-height: 1.45; }
+/* Content value boxes grow with their text like a chat input:
+   JS sets the height to fit (see autoGrowTextarea), so there is
+   never an internal scrollbar and no manual resize handle.
+   min-height keeps an empty/short box at about two rows. */
+textarea.content-input { min-height: 54px; border-color: var(--line); background: #fff; line-height: 1.45; overflow: hidden; resize: none; }
 @media (min-width: 641px) {
   /* Four columns: Date / Time / Content / Status. Time is the
      fixed "9:30-10:30", so it gets a snug non-wrapping column and
@@ -675,6 +679,27 @@ window.NUC_REALTIME_CONFIG = {
         esc(values[i]) + "</textarea></div>";
     }).join("") + "</div>";
   }
+  // Auto-growing Content textareas (edit mode only; view-only has
+  // no textareas and is untouched). Height is set to fit all the
+  // text, so the box grows as the coach types and shrinks back
+  // when text is deleted, with no internal scrolling. The CSS
+  // min-height keeps it at about two rows when short/empty.
+  // Only the height style changes — value, focus, and cursor are
+  // never touched, so typing keeps its place.
+  function autoGrowTextarea(ta) {
+    if (!ta || !ta.clientWidth) return; // hidden (collapsed month): sized on the render that shows it
+    // Back to auto first so the box can shrink as well as grow;
+    // scrollHeight then reports the full content height.
+    ta.style.height = "auto";
+    // scrollHeight covers content + padding but not the border,
+    // and box-sizing is border-box, so add the border back.
+    var border = ta.offsetHeight - ta.clientHeight;
+    ta.style.height = (ta.scrollHeight + border) + "px";
+  }
+  function autoGrowAllContentInputs() {
+    var areas = modulesEl.querySelectorAll(".content-input");
+    for (var i = 0; i < areas.length; i++) autoGrowTextarea(areas[i]);
+  }
   function render() {
     var html = "";
     MONTHS.forEach(function (m) {
@@ -734,6 +759,13 @@ window.NUC_REALTIME_CONFIG = {
     });
     modulesEl.innerHTML = html;
     setMode();
+    // Size each Content box to its existing saved content right
+    // away, so entering edit mode (or any re-render) shows the
+    // full text with no internal scrolling. The 5-second poll
+    // never re-renders over a focused/dirty field (see
+    // applyRemote), and auto-save does not re-render at all, so
+    // neither can reset a height or lose the cursor mid-typing.
+    if (loggedIn) autoGrowAllContentInputs();
   }
 
   function findSession(id) {
@@ -835,6 +867,7 @@ window.NUC_REALTIME_CONFIG = {
     var t = e.target;
     if (t.classList && t.classList.contains("content-input")) {
       editingField = true;
+      autoGrowTextarea(t); // grow/shrink to fit, cursor untouched
       if (updateContentField(t)) {
         dirty = true;
         clearTimeout(saveTimer);
@@ -964,6 +997,17 @@ window.NUC_REALTIME_CONFIG = {
     keepSaveConfirm = false;
     if (saveConfirm) saveConfirm.hidden = true;
     loggedIn = false; authHash = null; render(); load();
+  });
+
+  // A narrower/wider window rewraps the text, so refit the boxes.
+  // Height-only change: focus and cursor stay where they are.
+  var resizeRaf = null;
+  window.addEventListener("resize", function () {
+    if (!loggedIn || resizeRaf) return;
+    resizeRaf = requestAnimationFrame(function () {
+      resizeRaf = null;
+      autoGrowAllContentInputs();
+    });
   });
 
   load();
