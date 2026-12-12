@@ -115,7 +115,12 @@ textarea.field { resize: vertical; line-height: 1.5; }
 .content-field .content-label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 3px; }
 textarea.content-input { min-height: 54px; border-color: var(--line); background: #fff; line-height: 1.45; }
 @media (min-width: 641px) {
-  th:nth-child(4), td:nth-child(4) { width: 34%; min-width: 230px; }
+  /* Four columns: Date / Time / Content / Status. Time is the
+     fixed "9:30-10:30", so it gets a snug non-wrapping column and
+     Content takes the space Duration used to occupy. */
+  th:nth-child(2), td:nth-child(2) { width: 112px; white-space: nowrap; }
+  th:nth-child(3), td:nth-child(3) { width: 42%; }
+  th:nth-child(4), td:nth-child(4) { width: 148px; }
 }
 @media (min-width: 901px) {
   /* Wide enough for Month + Day + Year on one line (204px of
@@ -226,6 +231,12 @@ window.NUC_REALTIME_CONFIG = {
     ["2027-02", "February 2027"], ["2027-03", "March 2027"]
   ];
   var MONTH_NAMES = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  // Every session runs at the same fixed time. It is shown as plain
+  // text (never an editable field) and stored as this value on save,
+  // whatever time older saved data may carry. There is no Duration
+  // column; a stored duration is left untouched in the backend and
+  // simply never shown.
+  var FIXED_TIME = "9:30-10:30";
   var WEEKDAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 
   // Content is a FIXED format: these four labels live in code and are
@@ -290,7 +301,7 @@ window.NUC_REALTIME_CONFIG = {
     MONTHS.forEach(function (m) {
       for (var i = 1; i <= 2; i++) {
         n++;
-        out.push({ id: m[0] + "-" + i, month: m[0], date: "", time: "TBD",
+        out.push({ id: m[0] + "-" + i, month: m[0], date: "", time: FIXED_TIME,
           duration: "TBD", content: CONTENT_TEMPLATE, status: "Upcoming" });
       }
     });
@@ -437,6 +448,7 @@ window.NUC_REALTIME_CONFIG = {
     return (list || []).map(function (s) {
       var out = {};
       Object.keys(s).forEach(function (k) { if (k.charAt(0) !== "_") out[k] = s[k]; });
+      out.time = FIXED_TIME; // fixed for every session; stored duration passes through untouched
       out.content = contentValue(s);
       return out;
     });
@@ -642,32 +654,23 @@ window.NUC_REALTIME_CONFIG = {
     var hint = s.date ? '<span class="weekday">' + esc(weekdayOf(s.date)) + "</span>" : '<span class="weekday">Pick any date</span>';
     return '<div class="date-pick">' + mh + dh + yh + "</div>" + hint;
   }
-  function textCell(s, key, label) {
-    if (key === "content") {
-      var values = parseContent(s.content);
-      if (!loggedIn) {
-        return '<div class="content-text">' + CONTENT_LABELS.map(function (label, i) {
-          return '<div class="content-item"><span class="content-label">' + esc(label) + ":</span>" +
-            (values[i] ? ' <span class="content-value">' + esc(values[i]) + "</span>" : "") + "</div>";
-        }).join("") + "</div>";
-      }
-      // Edit mode: the label is plain text (not an input), so it cannot
-      // be renamed, deleted, reordered, or added to. Only the value
-      // textarea beside/under it is editable.
-      return '<div class="content-fields">' + CONTENT_LABELS.map(function (label, i) {
-        return '<div class="content-field"><span class="content-label">' + esc(label) + ":</span>" +
-          '<textarea class="field content-input" rows="2" data-id="' + esc(s.id) +
-          '" data-content-index="' + i + '" aria-label="' + esc(label) + '">' +
-          esc(values[i]) + "</textarea></div>";
+  function contentCell(s) {
+    var values = parseContent(s.content);
+    if (!loggedIn) {
+      return '<div class="content-text">' + CONTENT_LABELS.map(function (label, i) {
+        return '<div class="content-item"><span class="content-label">' + esc(label) + ":</span>" +
+          (values[i] ? ' <span class="content-value">' + esc(values[i]) + "</span>" : "") + "</div>";
       }).join("") + "</div>";
     }
-    var v = s[key] || "";
-    var ph = v === "TBD" ? "e.g. 9:30 AM" : "";
-    if (!loggedIn) {
-      if (v === "TBD") return '<span class="placeholder">TBD</span>';
-      return esc(v);
-    }
-    return '<input class="field" data-id="' + esc(s.id) + '" data-key="' + key + '" value="' + esc(v === "TBD" ? "" : v) + '" placeholder="' + esc(ph || "") + '">';
+    // Edit mode: the label is plain text (not an input), so it cannot
+    // be renamed, deleted, reordered, or added to. Only the value
+    // textarea beside/under it is editable.
+    return '<div class="content-fields">' + CONTENT_LABELS.map(function (label, i) {
+      return '<div class="content-field"><span class="content-label">' + esc(label) + ":</span>" +
+        '<textarea class="field content-input" rows="2" data-id="' + esc(s.id) +
+        '" data-content-index="' + i + '" aria-label="' + esc(label) + '">' +
+        esc(values[i]) + "</textarea></div>";
+    }).join("") + "</div>";
   }
   function render() {
     var html = "";
@@ -687,7 +690,7 @@ window.NUC_REALTIME_CONFIG = {
       }
       html += '<section class="module' + (monthDone ? " done" : "") + (collapsed ? " collapsed" : "") + '">' + headHtml + '<div class="card">';
       html += '<table><thead><tr>' +
-        "<th>Date</th><th>Time</th><th>Duration</th><th>Content</th><th>Status</th>" +
+        "<th>Date</th><th>Time</th><th>Content</th><th>Status</th>" +
         "</tr></thead><tbody>";
       rows.forEach(function (s) {
         // Cancelled overrides the date-derived status (see
@@ -706,9 +709,10 @@ window.NUC_REALTIME_CONFIG = {
         }
         html += '<tr class="' + (done ? "done locked" : "") + '">' +
           '<td data-label="Date">' + dateCell(s) + "</td>" +
-          '<td data-label="Time">' + textCell(s, "time") + "</td>" +
-          '<td data-label="Duration">' + textCell(s, "duration") + "</td>" +
-          '<td data-label="Content">' + textCell(s, "content") + "</td>" +
+          // Fixed time as plain text in both modes — not an input,
+          // and not read from the stored value.
+          '<td data-label="Time">' + esc(FIXED_TIME) + "</td>" +
+          '<td data-label="Content">' + contentCell(s) + "</td>" +
           '<td data-label="Status">' + statusHtml + "</td></tr>";
       });
       html += "</tbody></table>";
