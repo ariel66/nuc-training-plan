@@ -52,8 +52,6 @@ h1 { font-size: 26px; line-height: 1.25; margin: 0; letter-spacing: -0.02em; }
    even though the button is disabled (clicking it does nothing). */
 .btn.edit-active { background: var(--ink); color: #fff; }
 .btn.edit-active:disabled { opacity: 1; cursor: default; }
-/* Save in view-only: greyed out, nothing to save until editing. */
-.btn.save.is-disabled { background: #e8e8ed; color: #a1a1a6; opacity: 1; cursor: default; }
 .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .sync { font-size: 13px; color: var(--muted); margin: 10px 0 8px; }
 .sync[hidden], #placeholderNote[hidden], #syncBadge[hidden], #modeBadge[hidden] { display: none !important; }
@@ -422,13 +420,11 @@ window.NUC_REALTIME_CONFIG = {
   }
   function setSaveButtonState(saving) {
     // The only Save buttons are the blue ones at the bottom of each
-    // month module, next to Edit.
+    // month module, next to Edit — and they are only rendered in
+    // edit mode, so in view-only there is nothing here to update.
     var monthBtns = modulesEl.querySelectorAll(".save-month");
     for (var i = 0; i < monthBtns.length; i++) {
-      // In view-only Save stays disabled/greyed — nothing to save
-      // until the coach logs in and edits.
-      monthBtns[i].disabled = !!saving || !loggedIn;
-      monthBtns[i].classList.toggle("is-disabled", !loggedIn);
+      monthBtns[i].disabled = !!saving;
       monthBtns[i].textContent = saving ? "Saving…" : "Save";
     }
   }
@@ -521,12 +517,14 @@ window.NUC_REALTIME_CONFIG = {
     // sessions are exactly what was just saved, and the 5-second
     // poll keeps view-only in sync from here.
     // The already-verified authHash is kept in memory for this page
-    // load only, so clicking Edit goes straight back to edit mode
+    // load only, so clicking Log in goes straight back to edit mode
     // without re-entering the password. It is never persisted:
-    // reloading the page clears it (Edit prompts login again), and
-    // Log out clears it too. A fresh visitor who has not logged in
-    // on this page load has no authHash, so Edit opens the login
-    // dialog for them — login is never bypassed.
+    // reloading the page clears it (Log in prompts for the password
+    // again), and Log out clears it too. A fresh visitor who has not
+    // logged in on this page load has no authHash, so Log in opens
+    // the login dialog for them — login is never bypassed. The
+    // per-month Edit/Save buttons are not rendered at all here:
+    // view-only members never see them.
     clearTimeout(saveTimer);
     saveTimer = null;
     editingField = false;
@@ -539,8 +537,8 @@ window.NUC_REALTIME_CONFIG = {
   }
   function reenterEditMode() {
     // Back to editable using the auth verified earlier in this page
-    // load (kept in memory after Save). Only called when authHash
-    // is present; otherwise Edit opens the login dialog instead.
+    // load (kept in memory after Save). Only called from Log in when
+    // authHash is present; otherwise Log in opens the login dialog.
     loggedIn = true;
     keepSaveConfirm = false;
     if (saveConfirm) saveConfirm.hidden = true;
@@ -746,14 +744,12 @@ window.NUC_REALTIME_CONFIG = {
       html += "</tbody></table>";
       html += "</div>";
       if (loggedIn) {
-        // Edit mode: Edit (active/disabled — already editing) and Save.
-        // Each month is fixed at two sessions — no adding or deleting.
+        // Edit mode only: Edit (active/disabled — already editing)
+        // and Save at the bottom of each month. Each month is fixed
+        // at two sessions — no adding or deleting. In view-only
+        // neither button is rendered at all, so regular members
+        // never see them; the way in is the header Log in button.
         html += '<div class="module-actions"><button class="btn edit-month edit-active" type="button" disabled aria-pressed="true" title="You are editing">Edit</button><button class="btn save save-month" type="button">Save</button></div>';
-      } else {
-        // View-only: Edit (login dialog for a fresh visitor, or
-        // straight back to edit mode if this page load already
-        // verified the login) next to a disabled/greyed Save.
-        html += '<div class="module-actions"><button class="btn ghost edit-month" type="button" aria-pressed="false">Edit</button><button class="btn save save-month is-disabled" type="button" disabled>Save</button></div>';
       }
       html += "</section>";
     });
@@ -896,21 +892,9 @@ window.NUC_REALTIME_CONFIG = {
       }
       return;
     }
-    var eb = e.target.closest(".edit-month");
-    if (eb) {
-      // In edit mode the Edit button is disabled/active and
-      // clicking does nothing. In view-only: if this page load
-      // already verified the login (e.g. Save just returned here),
-      // Edit goes straight back to edit mode; a fresh visitor who
-      // has not logged in gets the existing login dialog — Edit
-      // never bypasses login for someone unauthenticated.
-      if (!loggedIn && authHash) reenterEditMode();
-      else if (!loggedIn) openLoginDialog();
-      return;
-    }
     var sb = e.target.closest(".save-month");
     if (sb) {
-      if (!loggedIn) return; // view-only Save is disabled/greyed
+      if (!loggedIn) return; // Save is only rendered in edit mode; guard anyway
       // Per-month Save: cancel any pending auto-save debounce, save
       // the whole plan right away, and on success return to
       // view-only with the green "✓ Saved at …" confirmation
@@ -938,7 +922,15 @@ window.NUC_REALTIME_CONFIG = {
     document.getElementById("loginPass").value = "";
     if (typeof loginDialog.showModal === "function") loginDialog.showModal();
   }
-  loginBtn.addEventListener("click", openLoginDialog);
+  loginBtn.addEventListener("click", function () {
+    // If this page load already verified the login (e.g. a Save just
+    // returned to view-only), Log in goes straight back to edit mode
+    // with no password prompt. A fresh visitor — or after Log out /
+    // a page reload, which clear the in-memory auth — gets the
+    // login dialog; login is never bypassed for them.
+    if (!loggedIn && authHash) reenterEditMode();
+    else if (!loggedIn) openLoginDialog();
+  });
   document.getElementById("loginForm").addEventListener("submit", function (e) {
     e.preventDefault();
     var user = document.getElementById("loginUser").value.trim();
@@ -989,7 +981,7 @@ window.NUC_REALTIME_CONFIG = {
     // pending auto-save so logging out never triggers a save.
     // A month's blue Save button is the way to be sure edits are
     // saved; a successful Save returns to view-only on its own.
-    // Log out also clears the in-memory auth, so Edit prompts for
+    // Log out also clears the in-memory auth, so Log in prompts for
     // the password again afterwards (as does reloading the page).
     clearTimeout(saveTimer);
     saveTimer = null;
